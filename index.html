@@ -300,11 +300,14 @@
         let attendees = [];
         let customFields = []; // 追加されたカスタム項目のキー（文字列）配列
         let lotteryEnabled = true; // くじ機能のオン／オフ（初期値はオン）
+        // 参加者一覧の並べ替え状態（key=null は登録順、dir=1 昇順 / -1 降順）
+        let tableSort = { key: null, dir: 1 };
 
         // ローカルストレージキー
         const STORAGE_KEY_DATA = 'event_attendees_data';
         const STORAGE_KEY_FIELDS = 'event_custom_fields';
         const STORAGE_KEY_LOTTERY = 'event_lottery_enabled';
+        const STORAGE_KEY_TABLE_SORT = 'event_table_sort';
 
         // 初期化処理
         window.addEventListener('DOMContentLoaded', () => {
@@ -367,6 +370,7 @@
             localStorage.setItem(STORAGE_KEY_DATA, JSON.stringify(attendees));
             localStorage.setItem(STORAGE_KEY_FIELDS, JSON.stringify(customFields));
             localStorage.setItem(STORAGE_KEY_LOTTERY, String(lotteryEnabled));
+            localStorage.setItem(STORAGE_KEY_TABLE_SORT, JSON.stringify(tableSort));
         }
 
         function loadData() {
@@ -374,7 +378,16 @@
             const savedFields = localStorage.getItem(STORAGE_KEY_FIELDS);
             // 未保存（初回）はオン。'false' の時だけオフ
             lotteryEnabled = localStorage.getItem(STORAGE_KEY_LOTTERY) !== 'false';
-            
+            // 一覧の並べ替え状態（未保存・不正な値は登録順）
+            try {
+                const savedSort = JSON.parse(localStorage.getItem(STORAGE_KEY_TABLE_SORT));
+                if (savedSort && typeof savedSort.key === 'string') {
+                    tableSort = { key: savedSort.key, dir: savedSort.dir === -1 ? -1 : 1 };
+                }
+            } catch (e) {
+                tableSort = { key: null, dir: 1 };
+            }
+
             if (savedData) {
                 try {
                     attendees = JSON.parse(savedData);
@@ -443,6 +456,7 @@
             document.getElementById('confirm-btn').onclick = () => {
                 attendees = [];
                 customFields = [];
+                tableSort = { key: null, dir: 1 };
                 saveData();
                 renderCustomFieldsSettings();
                 renderAddForm();
@@ -878,28 +892,111 @@
             showToast(`${newAttendee.name} さんを登録しました。`);
         }
 
+        // --- 管理テーブルの並べ替え ---
+        // 列見出しクリックで昇順⇔降順を切り替える。表示上の並べ替えのみで、
+        // 保存データの順序や当日受付タブの五十音順には影響しない。
+        function toggleTableSort(key) {
+            if (tableSort.key === key) {
+                tableSort.dir = tableSort.dir === 1 ? -1 : 1;
+            } else {
+                tableSort = { key: key, dir: 1 };
+            }
+            saveData();
+            renderManageTable();
+        }
+
+        // 現在のソートキーが有効か（削除されたカスタム項目や、
+        // くじ機能オフ時のくじ番号列では無効として登録順に戻す）
+        function isValidSortKey(key) {
+            if (!key) return false;
+            if (['attended', 'name', 'furigana', 'contact'].includes(key)) return true;
+            if (key === 'lottery') return lotteryEnabled;
+            if (key.startsWith('custom:')) return customFields.includes(key.slice(7));
+            return false;
+        }
+
+        // ソート比較用の値を取り出す。空欄は empty=true として常に最後に置く。
+        function tableSortValueOf(item, key) {
+            if (key === 'attended') {
+                return { empty: false, num: item.attended ? 1 : 0 };
+            }
+            if (key === 'lottery') {
+                const n = item.lottery_number != null ? item.lottery_number : item.lottery_preset;
+                return (typeof n === 'number') ? { empty: false, num: n } : { empty: true };
+            }
+            let raw = '';
+            if (key === 'name') raw = item.name || '';
+            else if (key === 'furigana') raw = item.furigana || '';
+            else if (key === 'contact') raw = item.contact || '';
+            else if (key.startsWith('custom:')) raw = item[key.slice(7)] || '';
+            raw = String(raw).trim();
+            if (raw === '') return { empty: true };
+            // ふりがなはカタカナをひらがなに寄せ、空白を除いて比較する
+            if (key === 'furigana') {
+                raw = raw.replace(/[\s　]/g, '').replace(/[\u30a1-\u30f6]/g, ch =>
+                    String.fromCharCode(ch.charCodeAt(0) - 0x60));
+            }
+            return { empty: false, str: raw };
+        }
+
+        // 並べ替え済みの参加者リストを返す（元の配列は変更しない）。
+        // 空欄は昇順・降順どちらでも最後。同値は元の登録順を保つ（安定ソート）。
+        function sortedAttendees() {
+            if (!isValidSortKey(tableSort.key)) return attendees;
+            const collator = new Intl.Collator('ja', { numeric: true });
+            return attendees
+                .map((item, index) => ({ item, index, value: tableSortValueOf(item, tableSort.key) }))
+                .sort((a, b) => {
+                    if (a.value.empty && b.value.empty) return a.index - b.index;
+                    if (a.value.empty) return 1;
+                    if (b.value.empty) return -1;
+                    let cmp;
+                    if (typeof a.value.num === 'number' && typeof b.value.num === 'number') {
+                        cmp = a.value.num - b.value.num;
+                    } else {
+                        cmp = collator.compare(a.value.str, b.value.str);
+                    }
+                    if (cmp !== 0) return cmp * tableSort.dir;
+                    return a.index - b.index;
+                })
+                .map(entry => entry.item);
+        }
+
+        // ソート可能な列見出しのHTML。現在ソート中の列には▲▼を付ける。
+        function sortableTh(key, label, extraClass) {
+            const active = tableSort.key === key;
+            const arrow = active
+                ? `<span class="text-emerald-600 ml-1">${tableSort.dir === 1 ? '▲' : '▼'}</span>`
+                : '<span class="text-slate-300 ml-1">↕</span>';
+            const ariaSort = active ? ` aria-sort="${tableSort.dir === 1 ? 'ascending' : 'descending'}"` : '';
+            return `<th class="px-4 py-3 cursor-pointer select-none hover:bg-slate-100 ${extraClass || ''}" data-sort-key="${escapeHtml(key)}" title="クリックで並べ替え"${ariaSort}>${escapeHtml(label)}${arrow}</th>`;
+        }
+
         // --- 管理テーブル ---
         function renderManageTable() {
             const thead = document.getElementById('manage-table-head');
             const tbody = document.getElementById('manage-table-body');
             
-            // ヘッダー生成
+            // ヘッダー生成（操作列以外はクリックで昇順・降順に並べ替え可能）
             let thHTML = `
                 <tr>
-                    <th class="px-4 py-3 w-24 text-center">受付状態</th>
-                    ${lotteryEnabled ? '<th class="px-4 py-3 w-32 text-center">くじ番号</th>' : ''}
-                    <th class="px-4 py-3">氏名</th>
-                    <th class="px-4 py-3">ふりがな</th>
-                    <th class="px-4 py-3">連絡先</th>
+                    ${sortableTh('attended', '受付状態', 'w-24 text-center')}
+                    ${lotteryEnabled ? sortableTh('lottery', 'くじ番号', 'w-32 text-center') : ''}
+                    ${sortableTh('name', '氏名')}
+                    ${sortableTh('furigana', 'ふりがな')}
+                    ${sortableTh('contact', '連絡先')}
             `;
             customFields.forEach(field => {
-                thHTML += `<th class="px-4 py-3">${escapeHtml(field)}</th>`;
+                thHTML += sortableTh('custom:' + field, field);
             });
             thHTML += `
                     <th class="px-4 py-3 w-16 text-center">操作</th>
                 </tr>
             `;
             thead.innerHTML = thHTML;
+            thead.querySelectorAll('[data-sort-key]').forEach(th => {
+                th.addEventListener('click', () => toggleTableSort(th.getAttribute('data-sort-key')));
+            });
 
             // ボディ生成
             tbody.innerHTML = '';
@@ -909,7 +1006,7 @@
                 return;
             }
 
-            attendees.forEach(item => {
+            sortedAttendees().forEach(item => {
                 const tr = document.createElement('tr');
                 tr.className = "hover:bg-slate-50/50 transition-colors";
                 
