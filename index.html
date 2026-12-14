@@ -501,11 +501,12 @@
             // 検索キーワードで絞り込み
             if (query) {
                 filtered = filtered.filter(item => {
-                    // 検索対象：氏名、ふりがな、連絡先、全カスタム項目
+                    // 検索対象：氏名、ふりがな、連絡先、くじ番号、全カスタム項目
                     const searchTarget = [
                         item.name || '',
                         item.furigana || '',
-                        item.contact || ''
+                        item.contact || '',
+                        item.lottery_number != null ? String(item.lottery_number) : ''
                     ];
                     customFields.forEach(field => {
                         if(item[field]) searchTarget.push(item[field]);
@@ -544,18 +545,65 @@
                          <i class="fa-solid fa-arrow-rotate-left mr-1"></i> 受付取消
                        </button>`
                     : `<button onclick="toggleAttendance('${item.id}')" class="w-full bg-emerald-500 hover:bg-emerald-600 text-white py-2.5 rounded-xl font-bold text-sm transition-all shadow-sm shadow-emerald-500/30 z-10 relative">
-                         <i class="fa-solid fa-check mr-1"></i> 出席にする
+                         <i class="fa-solid fa-check mr-1"></i> 受付確認
                        </button>`;
 
-                // 氏名のみを表示するシンプルな構造（ふりがなはソート・検索用で、カードには表示しない）
+                // 氏名を表示するシンプルな構造（ふりがなはソート・検索用で、カードには表示しない）
+                // 受付済みの場合は割り当てられたくじ番号も表示する
+                const lotteryHtml = (item.attended && item.lottery_number != null)
+                    ? `<p class="mt-2"><span class="inline-block bg-amber-100 text-amber-800 border border-amber-200 text-sm font-bold px-3 py-1 rounded-full"><i class="fa-solid fa-ticket mr-1"></i>くじ番号 ${item.lottery_number}</span></p>`
+                    : '';
                 card.innerHTML += `
                     <div class="relative z-10 mb-4 flex-1 flex flex-col justify-center">
                         <h3 class="font-bold text-lg text-slate-800 break-words leading-tight">${escapeHtml(item.name)}</h3>
+                        ${lotteryHtml}
                     </div>
                     ${toggleBtnHtml}
                 `;
                 grid.appendChild(card);
             });
+        }
+
+        // ==========================================
+        // くじ番号の抽選
+        // ==========================================
+        // 1〜参加人数（登録総数）の範囲で、まだ誰にも割り当てられていない
+        // 番号の中からランダムに1つ選ぶ。同じ番号が2人に割り当てられることはない。
+        // 未割当番号が残っていない場合（削除等で総数が減った場合など）は
+        // 現在の最大割当番号+1を割り当てる。
+        function drawLotteryNumber() {
+            const assigned = new Set(
+                attendees
+                    .map(a => a.lottery_number)
+                    .filter(n => typeof n === 'number')
+            );
+            const total = attendees.length;
+            const available = [];
+            for (let n = 1; n <= total; n++) {
+                if (!assigned.has(n)) available.push(n);
+            }
+            if (available.length === 0) {
+                const maxAssigned = assigned.size > 0 ? Math.max(...assigned) : 0;
+                return maxAssigned + 1;
+            }
+            return available[Math.floor(Math.random() * available.length)];
+        }
+
+        // 抽選結果を大きく表示するモーダル
+        function showLotteryModal(name, number) {
+            const modal = document.createElement('div');
+            modal.className = "fixed inset-0 bg-slate-900/50 flex items-center justify-center z-50 p-4";
+            modal.innerHTML = `
+                <div class="bg-white rounded-2xl p-8 max-w-sm w-full shadow-xl text-center">
+                    <p class="text-sm font-bold text-slate-500 mb-1"><i class="fa-solid fa-ticket text-amber-500 mr-1"></i>くじ番号</p>
+                    <p class="text-base font-medium text-slate-700 mb-2">${escapeHtml(name)} さん</p>
+                    <p class="text-7xl font-bold text-amber-500 leading-none my-4">${number}</p>
+                    <button data-action="close" class="mt-2 w-full px-4 py-3 rounded-xl bg-emerald-500 text-white font-bold hover:bg-emerald-600 transition-colors shadow-sm shadow-emerald-500/30">閉じる</button>
+                </div>
+            `;
+            document.body.appendChild(modal);
+            modal.querySelector('[data-action="close"]').onclick = () => modal.remove();
+            modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
         }
 
         function toggleAttendance(id) {
@@ -565,14 +613,21 @@
                 // 受付時刻の記録/削除
                 if(attendees[index].attended) {
                     attendees[index].checkin_time = new Date().toISOString();
+                    // くじ番号を抽選して割り当てる（既に番号がある場合はそのまま）
+                    if (attendees[index].lottery_number == null) {
+                        attendees[index].lottery_number = drawLotteryNumber();
+                    }
                 } else {
                     delete attendees[index].checkin_time;
+                    // 受付取消時はくじ番号を解放して再び抽選対象に戻す
+                    delete attendees[index].lottery_number;
                 }
                 saveData();
                 updateAllViews();
-                
+
                 if (attendees[index].attended) {
                     showToast(`${attendees[index].name} さんの受付を完了しました。`);
+                    showLotteryModal(attendees[index].name, attendees[index].lottery_number);
                 }
             }
         }
@@ -707,6 +762,7 @@
             let thHTML = `
                 <tr>
                     <th class="px-4 py-3 w-24 text-center">受付状態</th>
+                    <th class="px-4 py-3 w-24 text-center">くじ番号</th>
                     <th class="px-4 py-3">氏名</th>
                     <th class="px-4 py-3">ふりがな</th>
                     <th class="px-4 py-3">連絡先</th>
@@ -723,7 +779,7 @@
             // ボディ生成
             tbody.innerHTML = '';
             if(attendees.length === 0) {
-                const colSpan = 5 + customFields.length;
+                const colSpan = 6 + customFields.length;
                 tbody.innerHTML = `<tr><td colspan="${colSpan}" class="text-center py-8 text-slate-400">データがありません</td></tr>`;
                 return;
             }
@@ -743,6 +799,7 @@
                             ${item.attended ? '受付済' : '未受付'}
                         </span>
                     </td>
+                    <td class="px-4 py-3 text-center font-bold text-amber-600">${item.lottery_number != null ? item.lottery_number : ''}</td>
                     <td class="px-4 py-3 font-medium text-slate-800">${escapeHtml(item.name)}</td>
                     <td class="px-4 py-3 text-slate-500">${escapeHtml(item.furigana || '')}</td>
                     <td class="px-4 py-3 text-slate-500">${escapeHtml(item.contact || '')}</td>
@@ -806,14 +863,15 @@
             }
 
             // ヘッダー行を動的生成
-            const headers = ['出欠状態', '受付時刻', '氏名', 'ふりがな', '連絡先', ...customFields];
-            
+            const headers = ['出欠状態', '受付時刻', 'くじ番号', '氏名', 'ふりがな', '連絡先', ...customFields];
+
             // データ行を生成
             const rows = attendees.map(item => {
                 const checkinTime = item.checkin_time ? new Date(item.checkin_time).toLocaleString('ja-JP') : '';
                 const rowData = [
                     item.attended ? '受付済' : '未受付',
                     checkinTime,
+                    item.lottery_number != null ? item.lottery_number : '',
                     item.name,
                     item.furigana || '',
                     item.contact || ''
@@ -963,7 +1021,7 @@
             const contactIndex = headers.indexOf('連絡先');
 
             // 新しいカスタムフィールドの検出
-            const reservedHeaders = ['氏名', 'ふりがな', '連絡先', '出欠状態', '受付時刻'];
+            const reservedHeaders = ['氏名', 'ふりがな', '連絡先', '出欠状態', '受付時刻', 'くじ番号'];
             let addedNewFields = false;
             
             headers.forEach((header, index) => {
