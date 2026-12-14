@@ -506,7 +506,8 @@
                         item.name || '',
                         item.furigana || '',
                         item.contact || '',
-                        item.lottery_number != null ? String(item.lottery_number) : ''
+                        item.lottery_number != null ? String(item.lottery_number) : '',
+                        item.lottery_preset != null ? String(item.lottery_preset) : ''
                     ];
                     customFields.forEach(field => {
                         if(item[field]) searchTarget.push(item[field]);
@@ -569,6 +570,8 @@
         // ==========================================
         // 1〜参加人数（登録総数）の範囲で、まだ誰にも割り当てられていない
         // 番号の中からランダムに1つ選ぶ。同じ番号が2人に割り当てられることはない。
+        // 他の参加者の事前指定番号も候補から除外する（未受付の人の指定番号を
+        // 先に引いてしまわないため）。
         // 未割当番号が残っていない場合（削除等で総数が減った場合など）は
         // 現在の最大割当番号+1を割り当てる。
         function drawLotteryNumber() {
@@ -577,16 +580,33 @@
                     .map(a => a.lottery_number)
                     .filter(n => typeof n === 'number')
             );
+            const reserved = new Set([
+                ...assigned,
+                ...attendees
+                    .map(a => a.lottery_preset)
+                    .filter(n => typeof n === 'number')
+            ]);
             const total = attendees.length;
             const available = [];
             for (let n = 1; n <= total; n++) {
-                if (!assigned.has(n)) available.push(n);
+                if (!reserved.has(n)) available.push(n);
             }
             if (available.length === 0) {
                 const maxAssigned = assigned.size > 0 ? Math.max(...assigned) : 0;
                 return maxAssigned + 1;
             }
             return available[Math.floor(Math.random() * available.length)];
+        }
+
+        // 事前指定番号として使われている番号の集合（確定番号含む）
+        function usedLotteryNumbers(excludeId) {
+            const used = new Set();
+            attendees.forEach(a => {
+                if (excludeId && a.id === excludeId) return;
+                if (typeof a.lottery_preset === 'number') used.add(a.lottery_preset);
+                if (typeof a.lottery_number === 'number') used.add(a.lottery_number);
+            });
+            return used;
         }
 
         // 抽選結果を大きく表示するモーダル
@@ -613,13 +633,17 @@
                 // 受付時刻の記録/削除
                 if(attendees[index].attended) {
                     attendees[index].checkin_time = new Date().toISOString();
-                    // くじ番号を抽選して割り当てる（既に番号がある場合はそのまま）
+                    // くじ番号を確定する：事前指定があればその番号、なければランダム抽選
                     if (attendees[index].lottery_number == null) {
-                        attendees[index].lottery_number = drawLotteryNumber();
+                        attendees[index].lottery_number = (typeof attendees[index].lottery_preset === 'number')
+                            ? attendees[index].lottery_preset
+                            : drawLotteryNumber();
                     }
                 } else {
                     delete attendees[index].checkin_time;
-                    // 受付取消時はくじ番号を解放して再び抽選対象に戻す
+                    // 受付取消時は確定番号を解放する。事前指定は保持され、
+                    // 再受付時に同じ番号が出る。ランダム抽選だった番号は
+                    // 再び抽選対象に戻る。
                     delete attendees[index].lottery_number;
                 }
                 saveData();
@@ -705,6 +729,10 @@
                     <label class="block text-xs font-bold text-slate-500 mb-1">連絡先</label>
                     <input type="text" id="add-contact" class="w-full px-4 py-2 rounded-xl border border-slate-200 focus:border-blue-500 focus:ring-2 focus:ring-blue-200 outline-none text-sm">
                 </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-500 mb-1">くじ番号（事前指定）</label>
+                    <input type="number" id="add-lottery-preset" min="1" step="1" placeholder="空欄なら受付時にランダム抽選" class="w-full px-4 py-2 rounded-xl border border-slate-200 focus:border-blue-500 focus:ring-2 focus:ring-blue-200 outline-none text-sm">
+                </div>
             `;
             
             // カスタム項目
@@ -726,8 +754,24 @@
             const nameInput = document.getElementById('add-name');
             const furiganaInput = document.getElementById('add-furigana');
             const contactInput = document.getElementById('add-contact');
-            
+            const presetInput = document.getElementById('add-lottery-preset');
+
             if (!nameInput.value.trim()) return;
+
+            // くじ番号の事前指定（任意・正の整数。参加人数の範囲外でも可）
+            let lotteryPreset = null;
+            if (presetInput && presetInput.value.trim() !== '') {
+                const parsed = Number(presetInput.value.trim());
+                if (!Number.isInteger(parsed) || parsed < 1) {
+                    showToast('くじ番号（事前指定）は正の整数で入力してください。', 'error');
+                    return;
+                }
+                if (usedLotteryNumbers().has(parsed)) {
+                    showToast(`くじ番号 ${parsed} は既に他の参加者に指定・割り当てられています。別の番号を指定してください。`, 'error');
+                    return;
+                }
+                lotteryPreset = parsed;
+            }
 
             const newAttendee = {
                 id: 'id_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
@@ -736,6 +780,7 @@
                 contact: contactInput.value.trim(),
                 attended: false
             };
+            if (lotteryPreset != null) newAttendee.lottery_preset = lotteryPreset;
 
             // カスタム項目の値を取得
             document.querySelectorAll('.custom-field-input').forEach(input => {
@@ -799,7 +844,7 @@
                             ${item.attended ? '受付済' : '未受付'}
                         </span>
                     </td>
-                    <td class="px-4 py-3 text-center font-bold text-amber-600">${item.lottery_number != null ? item.lottery_number : ''}</td>
+                    <td class="px-4 py-3 text-center font-bold text-amber-600">${item.lottery_number != null ? item.lottery_number : (item.lottery_preset != null ? `${item.lottery_preset}<span class="text-[10px] font-medium text-slate-400 ml-1">指定</span>` : '')}</td>
                     <td class="px-4 py-3 font-medium text-slate-800">${escapeHtml(item.name)}</td>
                     <td class="px-4 py-3 text-slate-500">${escapeHtml(item.furigana || '')}</td>
                     <td class="px-4 py-3 text-slate-500">${escapeHtml(item.contact || '')}</td>
@@ -871,7 +916,7 @@
                 const rowData = [
                     item.attended ? '受付済' : '未受付',
                     checkinTime,
-                    item.lottery_number != null ? item.lottery_number : '',
+                    item.lottery_number != null ? item.lottery_number : (item.lottery_preset != null ? item.lottery_preset : ''),
                     item.name,
                     item.furigana || '',
                     item.contact || ''
@@ -1019,6 +1064,7 @@
 
             const furiganaIndex = headers.indexOf('ふりがな');
             const contactIndex = headers.indexOf('連絡先');
+            const lotteryIndex = headers.indexOf('くじ番号');
 
             // 新しいカスタムフィールドの検出
             const reservedHeaders = ['氏名', 'ふりがな', '連絡先', '出欠状態', '受付時刻', 'くじ番号'];
@@ -1035,6 +1081,8 @@
 
             let importCount = 0;
             let skippedCount = 0;
+            let presetInvalidCount = 0;
+            const usedNumbers = usedLotteryNumbers();
             const existingKeys = new Set(
                 attendees.filter(a => a.contact).map(a => `${a.name}\u0000${a.contact}`)
             );
@@ -1057,6 +1105,19 @@
                     attended: false
                 };
 
+                // 「くじ番号」列は事前指定として取り込む。既存参加者や
+                // CSV内の先行行と重複する場合（または正の整数でない場合）は
+                // 参加者は取り込み、指定番号だけ無効化する。
+                if (lotteryIndex !== -1 && line[lotteryIndex] && line[lotteryIndex].trim() !== '') {
+                    const parsed = Number(line[lotteryIndex].trim());
+                    if (Number.isInteger(parsed) && parsed >= 1 && !usedNumbers.has(parsed)) {
+                        newAttendee.lottery_preset = parsed;
+                        usedNumbers.add(parsed);
+                    } else {
+                        presetInvalidCount++;
+                    }
+                }
+
                 // その他の列をカスタムフィールドとして登録
                 headers.forEach((header, index) => {
                     if (header && !reservedHeaders.includes(header)) {
@@ -1077,9 +1138,13 @@
             }
             updateAllViews();
             
-            showToast(skippedCount > 0
+            let importMessage = skippedCount > 0
                 ? `${importCount}件を読み込み、重複${skippedCount}件をスキップしました。`
-                : `${importCount}件のデータを読み込みました。`);
+                : `${importCount}件のデータを読み込みました。`;
+            if (presetInvalidCount > 0) {
+                importMessage += `くじ番号の指定${presetInvalidCount}件は重複等のため無効化しました。`;
+            }
+            showToast(importMessage);
             switchTab('manage'); // 読み込み後に一覧画面へ移動
         }
 
