@@ -93,6 +93,9 @@
                     </h1>
                 </div>
                 <div class="flex items-center gap-6">
+                    <button onclick="openSettings()" title="設定を開く" aria-label="設定を開く" class="w-10 h-10 rounded-xl border border-slate-200 text-slate-500 hover:text-slate-700 hover:bg-slate-50 transition-colors flex items-center justify-center">
+                        <i class="fa-solid fa-gear"></i>
+                    </button>
                     <div class="text-right hidden sm:block">
                         <p class="text-xs text-slate-500 font-medium mb-1">現在の受付状況</p>
                         <div class="flex items-baseline gap-2">
@@ -178,7 +181,7 @@
             <!-- ========================================== -->
             <section id="tab-manage" class="tab-content space-y-6">
                 <!-- カスタムフィールド設定 -->
-                <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+                <div id="settings-card" class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
                     <h2 class="text-lg font-bold text-slate-800 mb-4 flex items-center gap-2">
                         <i class="fa-solid fa-sliders text-indigo-500"></i> 管理項目のカスタマイズ
                     </h2>
@@ -203,6 +206,28 @@
                             <span class="text-sm font-bold text-slate-800"><i class="fa-solid fa-ticket text-amber-500 mr-1"></i>くじ機能</span>
                         </label>
                         <p class="text-sm text-slate-500 mt-2">受付確認時にくじ番号を抽選・表示します。オフにしても割り当て済み番号や事前指定のデータは削除されず、オンに戻すと復活します。</p>
+                    </div>
+
+                    <div class="border-t border-slate-100 mt-6 pt-5">
+                        <p class="text-sm font-bold text-slate-800"><i class="fa-solid fa-table-columns text-indigo-500 mr-1"></i>タブの表示</p>
+                        <div class="flex flex-wrap gap-x-6 gap-y-2 mt-3">
+                            <label class="flex items-center gap-2 cursor-pointer select-none">
+                                <input type="checkbox" id="tab-visible-checkin" checked onchange="setTabVisible('checkin', this.checked)"
+                                       class="w-5 h-5 rounded accent-indigo-500 cursor-pointer">
+                                <span class="text-sm text-slate-700">当日受付</span>
+                            </label>
+                            <label class="flex items-center gap-2 cursor-pointer select-none">
+                                <input type="checkbox" id="tab-visible-manage" checked onchange="setTabVisible('manage', this.checked)"
+                                       class="w-5 h-5 rounded accent-indigo-500 cursor-pointer">
+                                <span class="text-sm text-slate-700">参加者一覧・登録・設定</span>
+                            </label>
+                            <label class="flex items-center gap-2 cursor-pointer select-none">
+                                <input type="checkbox" id="tab-visible-csv" checked onchange="setTabVisible('csv', this.checked)"
+                                       class="w-5 h-5 rounded accent-indigo-500 cursor-pointer">
+                                <span class="text-sm text-slate-700">CSVデータ入出力</span>
+                            </label>
+                        </div>
+                        <p class="text-sm text-slate-500 mt-2">チェックを外したタブはタブバーから消えます（データや機能は削除されません）。全てのタブを非表示にはできません。「参加者一覧・登録・設定」を非表示にしても、右上の歯車ボタンからこの設定に戻れます。</p>
                     </div>
                 </div>
 
@@ -302,17 +327,24 @@
         let lotteryEnabled = true; // くじ機能のオン／オフ（初期値はオン）
         // 参加者一覧の並べ替え状態（key=null は登録順、dir=1 昇順 / -1 降順）
         let tableSort = { key: null, dir: 1 };
+        // タブの表示／非表示（初期値は全タブ表示）
+        const TAB_IDS = ['checkin', 'manage', 'csv'];
+        const TAB_LABELS = { checkin: '当日受付', manage: '参加者一覧・登録・設定', csv: 'CSVデータ入出力' };
+        let tabVisibility = { checkin: true, manage: true, csv: true };
+        let currentTab = 'checkin';
 
         // ローカルストレージキー
         const STORAGE_KEY_DATA = 'event_attendees_data';
         const STORAGE_KEY_FIELDS = 'event_custom_fields';
         const STORAGE_KEY_LOTTERY = 'event_lottery_enabled';
         const STORAGE_KEY_TABLE_SORT = 'event_table_sort';
+        const STORAGE_KEY_TAB_VISIBILITY = 'event_tab_visibility';
 
         // 初期化処理
         window.addEventListener('DOMContentLoaded', () => {
             loadData();
             renderLotterySetting();
+            applyTabVisibility();
             renderCustomFieldsSettings();
             renderAddForm();
             updateAllViews();
@@ -371,6 +403,7 @@
             localStorage.setItem(STORAGE_KEY_FIELDS, JSON.stringify(customFields));
             localStorage.setItem(STORAGE_KEY_LOTTERY, String(lotteryEnabled));
             localStorage.setItem(STORAGE_KEY_TABLE_SORT, JSON.stringify(tableSort));
+            localStorage.setItem(STORAGE_KEY_TAB_VISIBILITY, JSON.stringify(tabVisibility));
         }
 
         function loadData() {
@@ -386,6 +419,21 @@
                 }
             } catch (e) {
                 tableSort = { key: null, dir: 1 };
+            }
+            // タブの表示設定（未保存・不正な値は全タブ表示。
+            // 全て非表示になっている場合も全タブ表示に戻す）
+            try {
+                const savedTabs = JSON.parse(localStorage.getItem(STORAGE_KEY_TAB_VISIBILITY));
+                if (savedTabs && typeof savedTabs === 'object') {
+                    TAB_IDS.forEach(id => {
+                        tabVisibility[id] = savedTabs[id] !== false;
+                    });
+                }
+            } catch (e) {
+                tabVisibility = { checkin: true, manage: true, csv: true };
+            }
+            if (!TAB_IDS.some(id => tabVisibility[id])) {
+                tabVisibility = { checkin: true, manage: true, csv: true };
             }
 
             if (savedData) {
@@ -469,7 +517,57 @@
         // ==========================================
         // ビュー更新・UI制御
         // ==========================================
-        function switchTab(tabId) {
+        // 表示中のタブの一覧（タブバーの並び順）
+        function visibleTabIds(visibility) {
+            return TAB_IDS.filter(id => visibility[id]);
+        }
+
+        // タブ表示設定をタブバーと設定チェックボックスに反映する。
+        // 現在表示中のタブが非表示になった場合は、残っている表示タブの
+        // 先頭に自動で切り替える。
+        function applyTabVisibility() {
+            TAB_IDS.forEach(id => {
+                const navBtn = document.getElementById(`nav-${id}`);
+                if (navBtn) navBtn.style.display = tabVisibility[id] ? '' : 'none';
+                const checkbox = document.getElementById(`tab-visible-${id}`);
+                if (checkbox) checkbox.checked = !!tabVisibility[id];
+            });
+            if (!tabVisibility[currentTab]) {
+                const first = visibleTabIds(tabVisibility)[0];
+                if (first) switchTab(first);
+            }
+        }
+
+        // タブの表示／非表示を切り替える。全タブ非表示にはできない。
+        // 非表示にしてもデータや機能自体は削除しない。
+        function setTabVisible(tabId, visible) {
+            if (!TAB_IDS.includes(tabId)) return;
+            if (!visible && visibleTabIds(tabVisibility).length <= 1) {
+                showToast('全てのタブを非表示にはできません。', 'error');
+                applyTabVisibility(); // チェックボックスを元の状態に戻す
+                return;
+            }
+            tabVisibility[tabId] = !!visible;
+            saveData();
+            applyTabVisibility();
+            showToast(visible
+                ? `「${TAB_LABELS[tabId]}」タブを表示しました。`
+                : `「${TAB_LABELS[tabId]}」タブを非表示にしました。`);
+        }
+
+        // ヘッダーの歯車ボタンから設定を開く。「参加者一覧・登録・設定」
+        // タブが非表示でも、このボタンから設定へ戻れる（タブバーには
+        // 表示されないまま）。
+        function openSettings() {
+            switchTab('manage', true);
+            const card = document.getElementById('settings-card');
+            if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+
+        function switchTab(tabId, force = false) {
+            // 非表示タブへは切り替えられない（歯車ボタン経由の force を除く）
+            if (!force && !tabVisibility[tabId]) return;
+            currentTab = tabId;
             // タブコンテンツの切り替え
             document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
             document.getElementById(`tab-${tabId}`).classList.add('active');
