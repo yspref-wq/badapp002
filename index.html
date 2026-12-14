@@ -195,6 +195,15 @@
                             <i class="fa-solid fa-plus"></i> 追加
                         </button>
                     </form>
+
+                    <div class="border-t border-slate-100 mt-6 pt-5">
+                        <label class="flex items-center gap-3 cursor-pointer select-none">
+                            <input type="checkbox" id="lottery-toggle" checked onchange="setLotteryEnabled(this.checked)"
+                                   class="w-5 h-5 rounded accent-amber-500 cursor-pointer">
+                            <span class="text-sm font-bold text-slate-800"><i class="fa-solid fa-ticket text-amber-500 mr-1"></i>くじ機能</span>
+                        </label>
+                        <p class="text-sm text-slate-500 mt-2">受付確認時にくじ番号を抽選・表示します。オフにしても割り当て済み番号や事前指定のデータは削除されず、オンに戻すと復活します。</p>
+                    </div>
                 </div>
 
                 <!-- 新規登録フォーム -->
@@ -290,18 +299,37 @@
         // ==========================================
         let attendees = [];
         let customFields = []; // 追加されたカスタム項目のキー（文字列）配列
+        let lotteryEnabled = true; // くじ機能のオン／オフ（初期値はオン）
 
         // ローカルストレージキー
         const STORAGE_KEY_DATA = 'event_attendees_data';
         const STORAGE_KEY_FIELDS = 'event_custom_fields';
+        const STORAGE_KEY_LOTTERY = 'event_lottery_enabled';
 
         // 初期化処理
         window.addEventListener('DOMContentLoaded', () => {
             loadData();
+            renderLotterySetting();
             renderCustomFieldsSettings();
             renderAddForm();
             updateAllViews();
         });
+
+        // くじ機能トグルの表示を現在の状態に合わせる
+        function renderLotterySetting() {
+            const toggle = document.getElementById('lottery-toggle');
+            if (toggle) toggle.checked = lotteryEnabled;
+        }
+
+        // くじ機能のオン／オフ切り替え。オフにしても割り当て済み番号
+        // （lottery_number）と事前指定（lottery_preset）は削除しない。
+        function setLotteryEnabled(enabled) {
+            lotteryEnabled = !!enabled;
+            saveData();
+            renderAddForm();
+            updateAllViews();
+            showToast(lotteryEnabled ? 'くじ機能をオンにしました。' : 'くじ機能をオフにしました。');
+        }
 
         // ==========================================
         // トースト通知機能
@@ -338,11 +366,14 @@
         function saveData() {
             localStorage.setItem(STORAGE_KEY_DATA, JSON.stringify(attendees));
             localStorage.setItem(STORAGE_KEY_FIELDS, JSON.stringify(customFields));
+            localStorage.setItem(STORAGE_KEY_LOTTERY, String(lotteryEnabled));
         }
 
         function loadData() {
             const savedData = localStorage.getItem(STORAGE_KEY_DATA);
             const savedFields = localStorage.getItem(STORAGE_KEY_FIELDS);
+            // 未保存（初回）はオン。'false' の時だけオフ
+            lotteryEnabled = localStorage.getItem(STORAGE_KEY_LOTTERY) !== 'false';
             
             if (savedData) {
                 try {
@@ -506,8 +537,8 @@
                         item.name || '',
                         item.furigana || '',
                         item.contact || '',
-                        item.lottery_number != null ? String(item.lottery_number) : '',
-                        item.lottery_preset != null ? String(item.lottery_preset) : ''
+                        (lotteryEnabled && item.lottery_number != null) ? String(item.lottery_number) : '',
+                        (lotteryEnabled && item.lottery_preset != null) ? String(item.lottery_preset) : ''
                     ];
                     customFields.forEach(field => {
                         if(item[field]) searchTarget.push(item[field]);
@@ -551,7 +582,7 @@
 
                 // 氏名を表示するシンプルな構造（ふりがなはソート・検索用で、カードには表示しない）
                 // 受付済みの場合は割り当てられたくじ番号も表示する
-                const lotteryHtml = (item.attended && item.lottery_number != null)
+                const lotteryHtml = (lotteryEnabled && item.attended && item.lottery_number != null)
                     ? `<p class="mt-2"><span class="inline-block bg-amber-100 text-amber-800 border border-amber-200 text-sm font-bold px-3 py-1 rounded-full"><i class="fa-solid fa-ticket mr-1"></i>くじ番号 ${item.lottery_number}</span></p>`
                     : '';
                 card.innerHTML += `
@@ -613,6 +644,7 @@
         // 未受付の参加者のみ対象。空欄で指定解除。重複・不正な値は
         // 保存せず警告し、入力欄を元の値に戻す。
         function updateLotteryPreset(id, input) {
+            if (!lotteryEnabled) return;
             const item = attendees.find(a => a.id === id);
             if (!item) return;
             const original = (typeof item.lottery_preset === 'number') ? item.lottery_preset : '';
@@ -672,7 +704,8 @@
                 if(attendees[index].attended) {
                     attendees[index].checkin_time = new Date().toISOString();
                     // くじ番号を確定する：事前指定があればその番号、なければランダム抽選
-                    if (attendees[index].lottery_number == null) {
+                    // （くじ機能オフの時は抽選・確定を行わない）
+                    if (lotteryEnabled && attendees[index].lottery_number == null) {
                         attendees[index].lottery_number = (typeof attendees[index].lottery_preset === 'number')
                             ? attendees[index].lottery_preset
                             : drawLotteryNumber();
@@ -681,15 +714,18 @@
                     delete attendees[index].checkin_time;
                     // 受付取消時は確定番号を解放する。事前指定は保持され、
                     // 再受付時に同じ番号が出る。ランダム抽選だった番号は
-                    // 再び抽選対象に戻る。
-                    delete attendees[index].lottery_number;
+                    // 再び抽選対象に戻る。くじ機能オフの間は番号データを
+                    // 削除せず保持する。
+                    if (lotteryEnabled) delete attendees[index].lottery_number;
                 }
                 saveData();
                 updateAllViews();
 
                 if (attendees[index].attended) {
                     showToast(`${attendees[index].name} さんの受付を完了しました。`);
-                    showLotteryModal(attendees[index].name, attendees[index].lottery_number);
+                    if (lotteryEnabled && attendees[index].lottery_number != null) {
+                        showLotteryModal(attendees[index].name, attendees[index].lottery_number);
+                    }
                 }
             }
         }
@@ -767,11 +803,17 @@
                     <label class="block text-xs font-bold text-slate-500 mb-1">連絡先</label>
                     <input type="text" id="add-contact" class="w-full px-4 py-2 rounded-xl border border-slate-200 focus:border-blue-500 focus:ring-2 focus:ring-blue-200 outline-none text-sm">
                 </div>
+            `;
+
+            // くじ番号の事前指定（くじ機能オフの時は表示しない）
+            if (lotteryEnabled) {
+                html += `
                 <div>
                     <label class="block text-xs font-bold text-slate-500 mb-1">くじ番号（事前指定）</label>
                     <input type="number" id="add-lottery-preset" min="1" step="1" placeholder="空欄なら受付時にランダム抽選" class="w-full px-4 py-2 rounded-xl border border-slate-200 focus:border-blue-500 focus:ring-2 focus:ring-blue-200 outline-none text-sm">
                 </div>
-            `;
+                `;
+            }
             
             // カスタム項目
             customFields.forEach(field => {
@@ -845,7 +887,7 @@
             let thHTML = `
                 <tr>
                     <th class="px-4 py-3 w-24 text-center">受付状態</th>
-                    <th class="px-4 py-3 w-32 text-center">くじ番号</th>
+                    ${lotteryEnabled ? '<th class="px-4 py-3 w-32 text-center">くじ番号</th>' : ''}
                     <th class="px-4 py-3">氏名</th>
                     <th class="px-4 py-3">ふりがな</th>
                     <th class="px-4 py-3">連絡先</th>
@@ -862,7 +904,7 @@
             // ボディ生成
             tbody.innerHTML = '';
             if(attendees.length === 0) {
-                const colSpan = 6 + customFields.length;
+                const colSpan = (lotteryEnabled ? 6 : 5) + customFields.length;
                 tbody.innerHTML = `<tr><td colspan="${colSpan}" class="text-center py-8 text-slate-400">データがありません</td></tr>`;
                 return;
             }
@@ -871,6 +913,12 @@
                 const tr = document.createElement('tr');
                 tr.className = "hover:bg-slate-50/50 transition-colors";
                 
+                // くじ番号セル（くじ機能オフの時は列ごと表示しない。
+                // 未受付は事前指定の入力欄、受付済みは確定番号を表示）
+                const lotteryCell = !lotteryEnabled ? '' : `<td class="px-4 py-3 text-center font-bold text-amber-600">${item.attended
+                        ? (item.lottery_number != null ? item.lottery_number : '')
+                        : `<input type="number" min="1" step="1" value="${item.lottery_preset != null ? item.lottery_preset : ''}" placeholder="未指定" title="くじ番号の事前指定（空欄で未指定）" onchange="updateLotteryPreset('${item.id}', this)" onkeydown="if (event.key === 'Enter') { event.preventDefault(); this.blur(); }" class="w-20 px-2 py-1 rounded-lg border border-slate-200 focus:border-amber-500 focus:ring-2 focus:ring-amber-200 outline-none text-center text-sm font-bold text-amber-600">${item.lottery_preset != null ? '<span class="text-[10px] font-medium text-slate-400 ml-1">指定</span>' : ''}`}</td>`;
+
                 // 基本セル（受付状態をバッジ表示に変更）
                 let tdHTML = `
                     <td class="px-4 py-3 text-center">
@@ -882,9 +930,7 @@
                             ${item.attended ? '受付済' : '未受付'}
                         </span>
                     </td>
-                    <td class="px-4 py-3 text-center font-bold text-amber-600">${item.attended
-                        ? (item.lottery_number != null ? item.lottery_number : '')
-                        : `<input type="number" min="1" step="1" value="${item.lottery_preset != null ? item.lottery_preset : ''}" placeholder="未指定" title="くじ番号の事前指定（空欄で未指定）" onchange="updateLotteryPreset('${item.id}', this)" onkeydown="if (event.key === 'Enter') { event.preventDefault(); this.blur(); }" class="w-20 px-2 py-1 rounded-lg border border-slate-200 focus:border-amber-500 focus:ring-2 focus:ring-amber-200 outline-none text-center text-sm font-bold text-amber-600">${item.lottery_preset != null ? '<span class="text-[10px] font-medium text-slate-400 ml-1">指定</span>' : ''}`}</td>
+                    ${lotteryCell}
                     <td class="px-4 py-3 font-medium text-slate-800">${escapeHtml(item.name)}</td>
                     <td class="px-4 py-3 text-slate-500">${escapeHtml(item.furigana || '')}</td>
                     <td class="px-4 py-3 text-slate-500">${escapeHtml(item.contact || '')}</td>
@@ -947,8 +993,8 @@
                 return;
             }
 
-            // ヘッダー行を動的生成
-            const headers = ['出欠状態', '受付時刻', 'くじ番号', '氏名', 'ふりがな', '連絡先', ...customFields];
+            // ヘッダー行を動的生成（くじ機能オフの時はくじ番号列を出さない）
+            const headers = ['出欠状態', '受付時刻', ...(lotteryEnabled ? ['くじ番号'] : []), '氏名', 'ふりがな', '連絡先', ...customFields];
 
             // データ行を生成
             const rows = attendees.map(item => {
@@ -956,7 +1002,7 @@
                 const rowData = [
                     item.attended ? '受付済' : '未受付',
                     checkinTime,
-                    item.lottery_number != null ? item.lottery_number : (item.lottery_preset != null ? item.lottery_preset : ''),
+                    ...(lotteryEnabled ? [item.lottery_number != null ? item.lottery_number : (item.lottery_preset != null ? item.lottery_preset : '')] : []),
                     item.name,
                     item.furigana || '',
                     item.contact || ''
