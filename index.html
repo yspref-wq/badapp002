@@ -609,6 +609,44 @@
             return used;
         }
 
+        // 参加者一覧からくじ番号の事前指定を直接入力・変更する。
+        // 未受付の参加者のみ対象。空欄で指定解除。重複・不正な値は
+        // 保存せず警告し、入力欄を元の値に戻す。
+        function updateLotteryPreset(id, input) {
+            const item = attendees.find(a => a.id === id);
+            if (!item) return;
+            const original = (typeof item.lottery_preset === 'number') ? item.lottery_preset : '';
+            if (item.attended) {
+                input.value = original;
+                return;
+            }
+            const raw = String(input.value).trim();
+            if (raw === '') {
+                if (original === '') return;
+                delete item.lottery_preset;
+                saveData();
+                renderManageTable();
+                showToast(`${item.name} さんのくじ番号の指定を解除しました。`);
+                return;
+            }
+            const parsed = Number(raw);
+            if (!Number.isInteger(parsed) || parsed < 1) {
+                input.value = original;
+                showToast('くじ番号は正の整数で入力してください。', 'error');
+                return;
+            }
+            if (parsed === original) return;
+            if (usedLotteryNumbers(id).has(parsed)) {
+                input.value = original;
+                showToast(`くじ番号 ${parsed} は既に他の参加者に使われています。`, 'error');
+                return;
+            }
+            item.lottery_preset = parsed;
+            saveData();
+            renderManageTable();
+            showToast(`${item.name} さんのくじ番号を ${parsed} に指定しました。`);
+        }
+
         // 抽選結果を大きく表示するモーダル
         function showLotteryModal(name, number) {
             const modal = document.createElement('div');
@@ -807,7 +845,7 @@
             let thHTML = `
                 <tr>
                     <th class="px-4 py-3 w-24 text-center">受付状態</th>
-                    <th class="px-4 py-3 w-24 text-center">くじ番号</th>
+                    <th class="px-4 py-3 w-32 text-center">くじ番号</th>
                     <th class="px-4 py-3">氏名</th>
                     <th class="px-4 py-3">ふりがな</th>
                     <th class="px-4 py-3">連絡先</th>
@@ -844,7 +882,9 @@
                             ${item.attended ? '受付済' : '未受付'}
                         </span>
                     </td>
-                    <td class="px-4 py-3 text-center font-bold text-amber-600">${item.lottery_number != null ? item.lottery_number : (item.lottery_preset != null ? `${item.lottery_preset}<span class="text-[10px] font-medium text-slate-400 ml-1">指定</span>` : '')}</td>
+                    <td class="px-4 py-3 text-center font-bold text-amber-600">${item.attended
+                        ? (item.lottery_number != null ? item.lottery_number : '')
+                        : `<input type="number" min="1" step="1" value="${item.lottery_preset != null ? item.lottery_preset : ''}" placeholder="未指定" title="くじ番号の事前指定（空欄で未指定）" onchange="updateLotteryPreset('${item.id}', this)" onkeydown="if (event.key === 'Enter') { event.preventDefault(); this.blur(); }" class="w-20 px-2 py-1 rounded-lg border border-slate-200 focus:border-amber-500 focus:ring-2 focus:ring-amber-200 outline-none text-center text-sm font-bold text-amber-600">${item.lottery_preset != null ? '<span class="text-[10px] font-medium text-slate-400 ml-1">指定</span>' : ''}`}</td>
                     <td class="px-4 py-3 font-medium text-slate-800">${escapeHtml(item.name)}</td>
                     <td class="px-4 py-3 text-slate-500">${escapeHtml(item.furigana || '')}</td>
                     <td class="px-4 py-3 text-slate-500">${escapeHtml(item.contact || '')}</td>
